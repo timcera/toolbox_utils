@@ -102,42 +102,39 @@ def _get_data(binfilename, interval="daily", labels=None, catalog_only=True):
                     nres = nres[:-1] + (ival,)
                     if catalog_only:
                         collect_dict[nres] = ival
-                    else:
-                        if intervalcode == ival:
-                            if ival == 2:
-                                series = df[vname]
-                            else:
-                                min_count = 1
-                                min_count = utils.code2min_count[
-                                    (df.index.freqstr, ival)
-                                ]
-                                agg_type = hspf_time_series.loc[
-                                    (hspf_time_series["OPERATION"] == nres[0])
-                                    & (hspf_time_series["GROUP"] == nres[2])
-                                    & (hspf_time_series["MEMN"] == nres[3]),
-                                    "AGGREGATE",
-                                ].squeeze()
-                                # Suspect that "ANY" or "NONE" would never come
-                                # up in binary output.  Just in case assigned
-                                # those categories to the same aggregation for
-                                # "LAST".
-                                if agg_type in ["LAST", "ANY", "NONE"]:
-                                    series = (
-                                        df[vname]
-                                        .resample(utils.code2freqmap[ival])
-                                        .last(min_count=min_count)
-                                    )
-                                elif agg_type == "SUM":
-                                    series = (
-                                        df[vname]
-                                        .resample(utils.code2freqmap[ival])
-                                        .sum(min_count=min_count)
-                                    )
-                            series = series.loc[: series.last_valid_index()].asfreq(
-                                utils.code2freqmap[ival]
-                            )
-                            ndates = series.index
-                            collect_dict[nres] = series.values
+                    elif intervalcode == ival:
+                        if ival == 2:
+                            series = df[vname]
+                        else:
+                            min_count = 1
+                            min_count = utils.code2min_count[(df.index.freqstr, ival)]
+                            agg_type = hspf_time_series.loc[
+                                (hspf_time_series["OPERATION"] == nres[0])
+                                & (hspf_time_series["GROUP"] == nres[2])
+                                & (hspf_time_series["MEMN"] == nres[3]),
+                                "AGGREGATE",
+                            ].squeeze()
+                            # Suspect that "ANY" or "NONE" would never come
+                            # up in binary output.  Just in case assigned
+                            # those categories to the same aggregation for
+                            # "LAST".
+                            if agg_type in ["LAST", "ANY", "NONE"]:
+                                series = (
+                                    df[vname]
+                                    .resample(utils.code2freqmap[ival])
+                                    .last(min_count=min_count)
+                                )
+                            elif agg_type == "SUM":
+                                series = (
+                                    df[vname]
+                                    .resample(utils.code2freqmap[ival])
+                                    .sum(min_count=min_count)
+                                )
+                        series = series.loc[: series.last_valid_index()].asfreq(
+                            utils.code2freqmap[ival]
+                        )
+                        ndates = series.index
+                        collect_dict[nres] = series.values
 
     if not collect_dict:
         raise ValueError(
