@@ -988,11 +988,7 @@ def make_list(
     if isinstance(strorlist, (pd.DataFrame, pd.Series)):
         return [pd.DataFrame(strorlist)]
 
-    if (
-        strorlist is None
-        or (strorlist is None)
-        or strorlist in ("None", "", b"None", b"")
-    ):
+    if strorlist is None or strorlist in ("None", "", b"None", b""):
         # None -> None
         # 'None' -> None
         # ''     -> None
@@ -1481,11 +1477,7 @@ def common_kwds(
 
         if isinstance(ntsd.index, pd.DatetimeIndex):
             timezone = ntsd.index.tz
-            if timezone:
-                ntsd.index.name = f"Datetime:{timezone}"
-            else:
-                ntsd.index.name = "Datetime"
-
+            ntsd.index.name = f"Datetime:{timezone}" if timezone else "Datetime"
         if isinstance(ntsd.index, pd.PeriodIndex):
             ntsd.index.name = "Period"
 
@@ -1689,10 +1681,8 @@ def _replace_nan_with_na(data: DataFrame, freq="") -> DataFrame:
         DataFrame with NaN values replaced with NA values.
     """
     data = data.asfreq(freq) if freq else data
-    try:
+    with suppress(RecursionError):
         data = data.replace(np.nan, pd.NA)
-    except RecursionError:
-        pass
     return data
 
 
@@ -1822,9 +1812,6 @@ def asbestfreq(data: DataFrame, force_freq: str | None = None) -> DataFrame:
         infer_freq = f"{ngcd // 1_000_000}{pandas_offset_by_version('ms')}"
     elif ngcd % 1_000 == 0:
         infer_freq = f"{ngcd // 1_000}{pandas_offset_by_version('us')}"
-
-    if infer_freq:
-        return _replace_nan_with_na(data, freq=infer_freq)
 
     return _replace_nan_with_na(data, freq=infer_freq)
 
@@ -2019,11 +2006,7 @@ def _printiso(
 
             if isinstance(tsd.index, pd.DatetimeIndex):
                 timezone = tsd.index.tz
-                if timezone:
-                    tsd.index.name = f"Datetime:{timezone}"
-                else:
-                    tsd.index.name = "Datetime"
-
+                tsd.index.name = f"Datetime:{timezone}" if timezone else "Datetime"
             if isinstance(tsd.index, pd.PeriodIndex):
                 tsd.index.name = "Period"
 
@@ -2312,11 +2295,28 @@ def read_iso_ts(
         and len(inindat) == 1
     ):
         inindat = inindat[0]
-    sources = make_list(inindat, sep=" ", flat=False)
 
     lresult_list = []
     zones = set()
     result = pd.DataFrame()
+
+    # API convention for multiple sources:
+    # ["file1.csv", "file2.csv"] -> all columns from both files
+    # [["file1.csv", 4, 7], "file2.csv"] -> columns 4,7 from file1, all from file2
+    #
+    # If inindat is a list that starts with a list/tuple, it's already in the
+    # multi-source format. Otherwise, it's a single source that may need wrapping
+    # only if it contains multiple filename strings (not mixed with column selectors).
+    if (
+        isinstance(inindat, list)
+        and inindat
+        and not isinstance(inindat[0], (tuple, list))
+        and not (len(inindat) > 1 and all(isinstance(x, str) for x in inindat))
+    ) and (len(inindat) != 1 or not isinstance(inindat[0], str)):
+        inindat = [inindat]
+
+    sources = make_list(inindat, sep=" ", flat=False)
+
     stdin_df = pd.DataFrame()
     for source_index, source in enumerate(sources):
         res = pd.DataFrame()
@@ -2336,7 +2336,7 @@ def read_iso_ts(
             res = fname[parameters] if parameters else fname
         elif isinstance(fname, (pd.Series, dict)):
             res = pd.DataFrame(inindat)
-        elif isinstance(fname, (tuple, list, float)):
+        elif isinstance(fname, (tuple, list, float, int)):
             res = pd.DataFrame({f"values{source_index}": fname}, index=[0])
 
         newkwds: dict[str, str | bool] = {}
@@ -2579,10 +2579,7 @@ def read_iso_ts(
         result = pd.DataFrame()
 
         for counter, lres in enumerate(lresult_list):
-            if counter < 2:
-                lcounter = "_r"
-            else:
-                lcounter = f"_r{counter}"
+            lcounter = "_r" if counter < 2 else f"_r{counter}"
             if len(offset_set) < 2:
                 result = result.join(lres, how="outer", rsuffix=f"{lcounter}")
             else:
