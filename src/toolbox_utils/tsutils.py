@@ -47,6 +47,11 @@ from .utils import pandas_offset_by_version
 # needed to use pint in pandas
 _ = pint_pandas.version("pint")
 
+# Constants for read_iso_ts and common_kwds functions
+NA_VALUE_SPACES_RANGE = range(1, 21)  # 1 to 20 spaces for padding variations
+DEFAULT_INDEX_COL = 0  # First column is used as index
+MULTI_SOURCE_RENAME_SUFFIX = "_r"  # Suffix for multi-source column name conflicts
+
 
 def normalize_command_line_args(args: list) -> list:
     """
@@ -231,7 +236,7 @@ docstrings = {
         If "False" (the default) choose the indices in the time-series
         between `start_date` and `end_date`.  If "True" and if `start_date`
         or `end_date` is outside of the existing time-series will fill the
-        time- series with missing values to include the exterior
+        time-series with missing values to include the exterior
         `start_date` or `end_date`.""",
     "lat": """lat
         The latitude of the point. North hemisphere is positive from 0 to
@@ -1050,7 +1055,7 @@ def make_list(
             ret.append(each)
             continue
 
-        if not flat and isinstance(each, list):
+        if not flat and isinstance(each, (list, tuple)):
             ret.append(each)
             continue
 
@@ -1367,12 +1372,285 @@ def transform_args(**trans_func_for_arg: dict) -> Callable:
     return transform_args_decorator
 
 
+class DataFramePipeline:
+    """
+    Encapsulates the data processing pipeline for time series data.
+
+    This class provides a chainable interface for processing time series data
+    through multiple transformation steps. Each step returns self to enable
+    method chaining, making the processing order explicit and easy to follow.
+
+    The processing pipeline includes:
+    1. Read - Load data from input source(s)
+    2. Rename columns - Apply custom column names
+    3. Pick columns - Select specific columns
+    4. Normalize units - Convert between source and target units
+    5. Clean data - Sort and deduplicate
+    6. Round index - Round index values to specified precision
+    7. Detect frequency - Analyze and set data frequency
+    8. Slice dates - Apply date range filtering
+    9. Set index name - Assign appropriate index name
+    10. Drop NA values - Remove null values
+    11. Resample/groupby - Apply final grouping or resampling
+
+    Attributes
+    ----------
+    data : pd.DataFrame or None
+        The current data being processed. None until read() is called.
+    config : dict
+        Configuration parameters used throughout the pipeline.
+    """
+
+    def __init__(
+        self,
+        input_tsd=None,
+        start_date=None,
+        end_date=None,
+        pick=None,
+        force_freq=None,
+        groupby=None,
+        dropna="no",
+        round_index=None,
+        clean=False,
+        target_units=None,
+        source_units=None,
+        source_units_required=False,
+        bestfreq=True,
+        extended_columns=False,
+        index_type="datetime",
+        names=None,
+        por=False,
+        rename_index=True,
+    ):
+        """
+        Initialize the DataFramePipeline with configuration parameters.
+
+        All parameters match common_kwds() for direct compatibility.
+        """
+        # Handle the deprecated 'por' parameter
+        if por or force_freq:
+            dropna = "no"
+
+        self.config = {
+            "input_tsd": input_tsd,
+            "start_date": start_date,
+            "end_date": end_date,
+            "pick": pick if isinstance(pick, list) else make_list(pick),
+            "force_freq": force_freq,
+            "groupby": groupby,
+            "dropna": dropna,
+            "round_index": round_index,
+            "clean": clean,
+            "target_units": target_units
+            if isinstance(target_units, list)
+            else make_list(target_units),
+            "source_units": source_units
+            if isinstance(source_units, list)
+            else make_list(source_units),
+            "source_units_required": source_units_required,
+            "bestfreq": bestfreq,
+            "extended_columns": extended_columns,
+            "index_type": index_type,
+            "names": names if isinstance(names, list) else make_list(names),
+            "rename_index": rename_index,
+        }
+        self.data = None
+
+    def read(self):
+        """
+        Step 1: Read data from input source.
+
+        Returns
+        -------
+        self
+            Returns self to enable method chaining.
+        """
+        self.data = read_iso_ts(
+            self.config["input_tsd"],
+            extended_columns=self.config["extended_columns"],
+            dropna=self.config["dropna"],
+            index_type=self.config["index_type"],
+            clean=self.config["clean"],
+        )
+        return self
+
+    def rename_columns(self):
+        """
+        Step 2: Rename columns if names are provided.
+
+        Returns
+        -------
+        self
+            Returns self to enable method chaining.
+        """
+        if self.config["names"] is not None:
+            self.data.columns = self.config["names"]
+        return self
+
+    def pick_columns(self):
+        """
+        Step 3: Pick/select specific columns.
+
+        Returns
+        -------
+        self
+            Returns self to enable method chaining.
+        """
+        self.data = _pick(self.data, self.config["pick"])
+        return self
+
+    def normalize_units(self):
+        """
+        Step 4: Normalize units between source and target.
+
+        Returns
+        -------
+        self
+            Returns self to enable method chaining.
+        """
+        self.data = _normalize_units(
+            self.data,
+            self.config["source_units"],
+            self.config["target_units"],
+            source_units_required=self.config["source_units_required"],
+        )
+        return self
+
+    def clean_data(self):
+        """
+        Step 5: Sort index and remove duplicates if clean is enabled.
+
+        Returns
+        -------
+        self
+            Returns self to enable method chaining.
+        """
+        if self.config["clean"]:
+            self.data = self.data.sort_index()
+            self.data = self.data[~self.data.index.duplicated()]
+        return self
+
+    def round_index(self):
+        """
+        Step 6: Round index values to specified precision.
+
+        Returns
+        -------
+        self
+            Returns self to enable method chaining.
+        """
+        self.data = _round_index(self.data, round_index=self.config["round_index"])
+        return self
+
+    def detect_frequency(self):
+        """
+        Step 7: Detect and set data frequency.
+
+        Returns
+        -------
+        self
+            Returns self to enable method chaining.
+        """
+        if self.config["bestfreq"]:
+            self.data = asbestfreq(self.data, force_freq=self.config["force_freq"])
+        return self
+
+    def slice_dates(self):
+        """
+        Step 8: Apply date range filtering.
+
+        Returns
+        -------
+        self
+            Returns self to enable method chaining.
+        """
+        self.data = _date_slice(
+            self.data,
+            start_date=self.config["start_date"],
+            end_date=self.config["end_date"],
+            por=self.config["dropna"] == "no",
+        )
+        return self
+
+    def set_index_name(self):
+        """
+        Step 9: Set appropriate index name based on index type.
+
+        Returns
+        -------
+        self
+            Returns self to enable method chaining.
+        """
+        self.data = _set_index_name(self.data, self.config["rename_index"])
+        return self
+
+    def drop_na(self):
+        """
+        Step 10: Drop NA values if requested.
+
+        Returns
+        -------
+        self
+            Returns self to enable method chaining.
+        """
+        if self.config["dropna"] in ("any", "all"):
+            self.data = self.data.dropna(axis="index", how=self.config["dropna"])
+        else:
+            with suppress(ValueError):
+                if self.config["bestfreq"]:
+                    self.data = asbestfreq(
+                        self.data, force_freq=self.config["force_freq"]
+                    )
+        return self
+
+    def resample_groupby(self):
+        """
+        Step 11: Apply final resampling or groupby operation.
+
+        Returns
+        -------
+        pd.DataFrame or pd.core.groupby.GroupBy or pd.core.resample.Resampler
+            The final processed data, potentially as a grouped or resampled object.
+        """
+        if self.config["groupby"] is not None:
+            if self.config["groupby"] == "months_across_years":
+                return self.data.groupby(lambda x: x.month)
+            return self.data.resample(self.config["groupby"])
+        return self.data
+
+    def execute(self):
+        """
+        Execute the complete pipeline in order.
+
+        This method runs all processing steps in the correct order and returns
+        the final result. It's a convenience method for the standard processing
+        pipeline.
+
+        Returns
+        -------
+        pd.DataFrame or pd.core.groupby.GroupBy or pd.core.resample.Resampler
+            The processed data, potentially as a grouped or resampled object.
+        """
+        return (
+            self.read()
+            .rename_columns()
+            .pick_columns()
+            .normalize_units()
+            .clean_data()
+            .round_index()
+            .detect_frequency()
+            .slice_dates()
+            .set_index_name()
+            .drop_na()
+            .resample_groupby()
+        )
+
+
 @transform_args(
     pick=make_list,
     names=make_list,
     source_units=make_list,
     target_units=make_list,
-    usecols=make_list,
 )
 @validate_call
 @doc(docstrings)
@@ -1390,26 +1668,41 @@ def common_kwds(
     source_units=None,
     source_units_required: bool = False,
     bestfreq: bool = True,
-    parse_dates: bool = True,
     extended_columns: bool = False,
-    skiprows: list[int] | int | None = None,
     index_type: Literal["datetime", "number"] = "datetime",
     names: list[str] | str | None = None,
-    usecols: list[int | str] | None = None,
     por: bool = False,
     rename_index: bool = True,
 ):
     """
     Process all common_kwds across sub-commands into single function.
 
+    The function applies transformations in the following order:
+
+    1. **Read** - Load data from input source(s) using read_iso_ts()
+    2. **Rename Columns** - Apply names if provided
+    3. **Pick Columns** - Select specific columns if pick is specified
+    4. **Normalize Units** - Convert between source and target units
+    5. **Clean Data** - Sort index and remove duplicates if clean=True
+    6. **Detect Frequency** - Apply bestfreq analysis if enabled
+    7. **Slice Dates** - Apply date range filtering
+    8. **Set Index Name** - Rename index based on its type
+    9. **Drop NA Values** - Remove null values based on dropna parameter
+    10. **Apply Groupby/Resample** - Final grouping or resampling if requested
+
     Parameters
     ----------
     ${input_ts}
+        For per-file pandas read_csv/read_excel options (parse_dates, skiprows,
+        index_col, usecols, etc.), use per-file dictionaries:
+        ``input_tsd=[["file.csv", {"parse_dates": True, "skiprows": 2}]]``
     ${start_date}
     ${end_date}
     ${columns}
     ${force_freq}
+        Also sets dropna="no" to prevent data loss during frequency analysis
     ${groupby}
+        When groupby is specified, it takes precedence over dropna parameter
     ${dropna}
     ${round_index}
     ${clean}
@@ -1420,84 +1713,123 @@ def common_kwds(
         name or the source_units keyword.
     bestfreq : bool
         Analyze the frequency of the data and return the best frequency.
-    parse_dates : bool
-        Whether to detect and parse dates in the index column.
+        Called twice in some paths (before and after date slicing) to analyze
+        frequency at different stages
     extended_columns : bool
         Whether to create extended column names.
-    ${skiprows}
     ${index_type}
     ${names}
-    ${usecols}
     ${por}
+        Sets dropna="no" when True (preserves order, deprecated alias - for
+        backward compatibility)
 
     Returns
     -------
     df : pandas.DataFrame
         DataFrame altered according to options.
     """
-    # The "por" keyword is stupid, since it is a synonym for "dropna" equal
-    # to "no".  Discovered this after implementation and should deprecate
-    # and remove in the future.
-    if por or force_freq:
-        dropna = "no"
-
-    ntsd = read_iso_ts(
-        input_tsd,
-        parse_dates=parse_dates,
-        extended_columns=extended_columns,
+    # Use DataFramePipeline to encapsulate the processing pipeline
+    result = DataFramePipeline(
+        input_tsd=input_tsd,
+        start_date=start_date,
+        end_date=end_date,
+        pick=pick,
+        force_freq=force_freq,
+        groupby=groupby,
         dropna=dropna,
-        skiprows=skiprows,
-        index_type=index_type,
-        usecols=usecols,
+        round_index=round_index,
         clean=clean,
-    )
+        target_units=target_units,
+        source_units=source_units,
+        source_units_required=source_units_required,
+        bestfreq=bestfreq,
+        extended_columns=extended_columns,
+        index_type=index_type,
+        names=names,
+        por=por,
+        rename_index=rename_index,
+    ).execute()
 
-    if names is not None:
-        ntsd.columns = names
+    # Final cleanup
+    if isinstance(result, pd.DataFrame):
+        result[result.isna()] = np.nan
+        result.columns = [i.strip() for i in result.columns]
+        result.index.name = result.index.name.strip()
 
-    ntsd = _pick(ntsd, pick)
+    return result
 
-    ntsd = _normalize_units(
-        ntsd, source_units, target_units, source_units_required=source_units_required
-    )
 
-    if clean:
-        ntsd = ntsd.sort_index()
-        ntsd = ntsd[~ntsd.index.duplicated()]
+def _set_index_name(ntsd: DataFrame, rename_index: bool) -> DataFrame:
+    """
+    Set appropriate index name based on index type.
 
-    ntsd = _round_index(ntsd, round_index=round_index)
+    Parameters
+    ----------
+    ntsd : pandas.DataFrame
+        DataFrame with the index to rename.
+    rename_index : bool
+        Whether to rename the index.
 
-    if bestfreq:
-        ntsd = asbestfreq(ntsd, force_freq=force_freq)
+    Returns
+    -------
+    ntsd : pandas.DataFrame
+        DataFrame with updated index name.
+    """
+    if not rename_index or (ntsd.index.name and "Datetime" in ntsd.index.name):
+        return ntsd
 
-    ntsd = _date_slice(ntsd, start_date=start_date, end_date=end_date, por=por)
-
-    if rename_index and ((not ntsd.index.name) or ("Datetime" not in ntsd.index.name)):
+    if isinstance(ntsd.index, pd.DatetimeIndex):
+        timezone = ntsd.index.tz
+        ntsd.index.name = f"Datetime:{timezone}" if timezone else "Datetime"
+    elif isinstance(ntsd.index, pd.PeriodIndex):
+        ntsd.index.name = "Period"
+    else:
         ntsd.index.name = "UniqueID"
 
-        if isinstance(ntsd.index, pd.DatetimeIndex):
-            timezone = ntsd.index.tz
-            ntsd.index.name = f"Datetime:{timezone}" if timezone else "Datetime"
-        if isinstance(ntsd.index, pd.PeriodIndex):
-            ntsd.index.name = "Period"
-
-    if dropna in ("any", "all"):
-        ntsd = ntsd.dropna(axis="index", how=dropna)
-    else:
-        with suppress(ValueError):
-            if bestfreq:
-                ntsd = asbestfreq(ntsd, force_freq=force_freq)
-
-    if groupby is not None:
-        if groupby == "months_across_years":
-            return ntsd.groupby(lambda x: x.month)
-
-        return ntsd.resample(groupby)
-
-    ntsd[ntsd.isna()] = np.nan
-    ntsd.columns = [i.strip() for i in ntsd.columns]
-    ntsd.index.name = ntsd.index.name.strip()
     return ntsd
+
+
+def _should_wrap_as_single_source(inindat):
+    """
+    Check if input should be wrapped as a single source.
+
+    Decide whether a list or tuple represents one source with selectors.
+
+    Parameters
+    ----------
+    inindat : list | tuple
+        Input data in list or tuple format.
+
+    Returns
+    -------
+    bool
+        True if the input should be wrapped as [inindat], False otherwise.
+
+    Notes
+    -----
+    Single-source format: ["file.csv", 1, 2, "ColName"]
+    Multi-source format: [["file1.csv", 1], ["file2.csv", 2]]
+
+    Returns False if:
+    - Already a multi-source format (contains a list/tuple)
+    - Multiple filename strings (not mixed with column selectors)
+    - Single string (already recognized as single-source)
+
+    Returns True if:
+    - Mixed format with filename + modifiers that need wrapping
+    """
+    if not isinstance(inindat, (list, tuple)) or not inindat:
+        return False
+
+    if any(isinstance(source, (tuple, list)) for source in inindat):
+        return False
+
+    # Multiple filename strings indicate multi-source
+    if len(inindat) > 1 and all(isinstance(x, str) for x in inindat):
+        return False
+
+    # Single string is already single-source
+    return not (len(inindat) == 1 and isinstance(inindat[0], str))
 
 
 def _pick(tsd: DataFrame, columns: list[str | int]) -> DataFrame:
@@ -1585,7 +1917,8 @@ def _pick(tsd: DataFrame, columns: list[str | int]) -> DataFrame:
             except IndexError:
                 jtsd = pd.DataFrame(tsd.loc[:, col], index=tsd.index)
 
-        newtsd = newtsd.join(jtsd, lsuffix=f"_{index}", how="outer")
+        rsuffix = "_r" if index > 0 else ""
+        newtsd = newtsd.join(jtsd, how="outer", rsuffix=rsuffix)
 
     return newtsd
 
@@ -1691,15 +2024,31 @@ def asbestfreq(data: DataFrame, force_freq: str | None = None) -> DataFrame:
     Test to determine best frequency to represent data.
 
     This uses several techniques.
-    0.5.  If index is not DateTimeIndex, return
-    1. If force_freq is set use .asfreq.
-    2. If data.index.freq is not None, just return.
-    3. If data.index.inferred_freq is set use .asfreq.
-    4. Use pd.infer_freq - fails if any missing
-    5. Use minimum interval to establish the fixed time periods up to
-       weekly
-    6. Use .is_* functions to establish YE, YS, Y-*, YS-*, Q, QS, M, MS
-    7. Gives up returning None for PANDAS offset string
+
+    +----------------------------------+---------------------------------------+
+    | Test                             | return                                |
+    +==================================+=======================================+
+    | if index is not DateTimeIndex    | data                                  |
+    +----------------------------------+---------------------------------------+
+    | if force_freq                    | data.asfreq(force_freq)               |
+    +----------------------------------+---------------------------------------+
+    | if data.index.freq is not None   | data                                  |
+    +----------------------------------+---------------------------------------+
+    | if data.index.inferred_freq      | data.asfreq(data.index.inferred_freq) |
+    +----------------------------------+---------------------------------------+
+    | if pd.infer_freq successful      | data.asfreq(inferred_freq)            |
+    | (fails if any values are         |                                       |
+    | missing)                         |                                       |
+    +----------------------------------+---------------------------------------+
+    | if minimum interval less or      | data.asfreq(min_interval)             |
+    | equal to weekly                  |                                       |
+    +----------------------------------+---------------------------------------+
+    | df.is_* functions determine if   | data.asfreq(determined_freq)          |
+    | frequency YE, YS, Y-*, YS-*, Q,  |                                       |
+    | QS, M, MS                        |                                       |
+    +----------------------------------+---------------------------------------+
+    | if still not found               | data.asfreq(None)                     |
+    +----------------------------------+---------------------------------------+
 
     Parameters
     ----------
@@ -2156,28 +2505,188 @@ def is_valid_url(url: bytes | str, qualifying: Any | None = None) -> bool:
     return all(getattr(token, qualifying_attr) for qualifying_attr in qualifying)
 
 
+def _handle_wdm_file(fname, **kwds):
+    """
+    Handle WDM file reading.
+
+    Parameters
+    ----------
+    fname : str
+        File path
+    **kwds
+        Additional keyword arguments.  Must include key "args" containing a list
+        of DSN numbers. Also receives defaultkwds and per_file_dict (not used).
+
+    Returns
+    -------
+    pd.DataFrame
+        Concatenated DataFrame with all DSN data
+    """
+    args = kwds.pop("args")
+    nres = []
+    for par in args:
+        nres.extend(wdm(fname, npar) for npar in range_to_numlist(str(par)))
+    return pd.concat(nres, axis="columns", sort=False)
+
+
+def _handle_hbn_file(fname, **kwds):
+    """
+    Handle HBN file reading.
+
+    Parameters
+    ----------
+    fname : str
+        File path
+    **kwds
+        Additional keyword arguments.  Must include key "args" containing a list
+        with interval and labels. Also receives defaultkwds and per_file_dict (not used).
+
+    Returns
+    -------
+    pd.DataFrame
+        HBN data as DataFrame
+    """
+    args = kwds.pop("args")
+    res = pd.DataFrame()
+    interval, *labels = args
+    return res.join(hbn(fname, interval, labels), how="outer")
+
+
+def _handle_hdf5_file(fname, **kwds):
+    """
+    Handle HDF5 file reading.
+
+    Parameters
+    ----------
+    fname : str
+        File path
+    **kwds
+        Additional keyword arguments.  Must include key "args" containing a list
+        with interval and labels. Also receives defaultkwds and per_file_dict (not used).
+
+    Returns
+    -------
+    pd.DataFrame
+        HDF5 data as DataFrame
+    """
+    args = kwds.pop("args")
+    res = pd.DataFrame()
+    interval, *labels = args
+    return res.join(hdf5(fname, interval, labels), how="outer")
+
+
+def _handle_plotgen_file(fname, **kwds):
+    """
+    Handle PLOTGEN file reading.
+
+    Parameters
+    ----------
+    fname : str
+        File path
+    **kwds
+        Keyword arguments. defaultkwds and per_file_dict are ignored.
+
+    Returns
+    -------
+    pd.DataFrame
+        PLOTGEN data as DataFrame
+    """
+    return plotgen(fname)
+
+
+def _handle_excel_file(fname, **kwds):
+    """
+    Handle Excel file reading.
+
+    Parameters
+    ----------
+    fname : str
+        File path
+    **kwds
+        Additional keyword arguments including:
+        - args: Sheet names
+        - defaultkwds: Default parameters for pd.read_excel
+        - per_file_dict: Per-file overrides to defaultkwds
+
+    Returns
+    -------
+    pd.DataFrame
+        Excel data as DataFrame
+    """
+    args = kwds["args"]
+    final_kwds = kwds["defaultkwds"].copy()
+    final_kwds.pop("sep", None)
+    final_kwds.pop("skipinitialspace", None)
+    final_kwds.update(kwds["per_file_dict"])
+    if args and "sheet_name" in final_kwds:
+        raise ValueError(
+            "Specify Excel sheets either as selectors or sheet_name, not both"
+        )
+    if args:
+        final_kwds["sheet_name"] = make_list(args)
+    res = pd.read_excel(fname, **final_kwds)
+
+    if isinstance(res, dict):
+        res = pd.concat(res, axis="columns", sort=False)
+        # Collapse columns MultiIndex
+        flat_index = res.columns.to_flat_index()
+        flat_index = ["_".join((str(i[0]), str(i[1]))) for i in flat_index]
+        res.columns = flat_index
+
+    return res
+
+
+# File type handler registry
+FILE_TYPE_HANDLERS = {
+    ".wdm": _handle_wdm_file,
+    ".hbn": _handle_hbn_file,
+    (".h5", ".hdf5"): _handle_hdf5_file,
+    ".plt": _handle_plotgen_file,
+    (".xls", ".xlsx", ".xlsm", ".xlsb", ".odf", ".ods", ".odt"): _handle_excel_file,
+}
+
+
+def _get_file_handler(ext):
+    """
+    Get the appropriate handler for a file extension.
+
+    Parameters
+    ----------
+    ext : str
+        File extension (lowercase)
+
+    Returns
+    -------
+    callable or None
+        Handler function or None if no handler found
+    """
+    return next(
+        (
+            handler
+            for file_types, handler in FILE_TYPE_HANDLERS.items()
+            if ext
+            in (file_types if isinstance(file_types, tuple) else (file_types,))
+        ),
+        None,
+    )
+
+
 @validate_call
 def read_iso_ts(
     *inindat,
     dropna: Literal["no", "any", "all"] | None = None,
     extended_columns: bool = False,
-    parse_dates: bool = True,
-    skiprows: int | list[int] | None = None,
     index_type: Literal["datetime", "number"] = "datetime",
-    names: str | None = None,
-    header: int | str | None = "infer",
-    sep: str | None = ",",
-    index_col=0,
-    usecols=None,
     **kwds,
 ) -> pd.DataFrame:
     """
-    Read the format printed by 'printiso' and maybe other formats.
+    Read time-series data from various file formats.
 
     Parameters
     ----------
     *inindat
-        The input data.
+        Input sources. CSV and Excel sources may include dictionaries of
+        pandas reader options, which override the shared defaults in **kwds.
     dropna
         If "no", do not drop any rows.  If "any", drop rows with any
         missing values.  If "all", drop rows with all missing values.
@@ -2185,110 +2694,95 @@ def read_iso_ts(
         If True, then the first row of the input data is a list of
         column names.  If False, then the first row of the input data
         is a list of column numbers.
-    parse_dates
-        If True, then convert the index to a datetime index.
-    skiprows
-        Line numbers to skip (0-indexed) or number of lines to skip
-        (int) at the start of the file.  If callable, the callable
-        function will be evaluated against the row indices, returning
-        True if the row should be skipped and False otherwise.
     index_type
         If "datetime", then the index is a datetime index.  If
         "number", then the index is a number index.
-    names
-        List of column names to use.  If file contains no header row,
-        then you should explicitly pass header=None.
-    header
-        Row number(s) to use as the column names, and the start of the
-        data.  Default behavior is to infer the column names: if no
-        names are passed the behavior is identical to header=0 and
-        column names are inferred from the first line of the file, if
-        column names are passed explicitly then the behavior is
-        identical to header=None. Explicitly pass header=0 to be able
-        to replace existing names.
-    sep
-        Delimiter to use.  If sep is None, will try to automatically
-        determine this.  Separators longer than 1 character and
-        different from '\\s+' will be interpreted as regular
-        expressions, will force use of the python parsing engine and
-        will ignore quotes in the data.  Regex example: '\r\t'.
-    index_col
-        Column(s) to use as the row labels of the DataFrame, either
-        given as string name or column index.  If a sequence of int /
-        str is given, a MultiIndex is used.
-    usecols
-        Return a subset of the columns.  If list-like, all elements
-        must either be positional (i.e. integer indices into the
-        document columns) or strings that correspond to column names
-        provided either by the user in names or inferred from the
-        document header row(s).  For example, a valid list-like
-        usecols parameter would be [0, 1, 2] or ['foo', 'bar',
-        'baz'].  Element order is ignored, so usecols=[0, 1] is the
-        same as [1, 0].  To instantiate a DataFrame from data with
-        element order preserved use pd.read_csv(data,
-        usecols=['foo', 'bar'])[['foo', 'bar']] for columns in ['foo',
-        'bar'] order or pd.read_csv(data, usecols=['foo', 'bar'])[['bar',
-        'foo']] for ['bar', 'foo'] order.  If callable, the callable
-        function will be evaluated against the column names, returning
-        names where the callable function evaluates to True.  An
-        example of a valid callable argument would be lambda x:
-        x.upper() in ['AAA', 'BBB', 'DDD'].  Using this parameter
-        results in much faster parsing time and lower memory usage.
     **kwds
-        Any additional keyword arguments are passed to
-        pandas.read_csv().
+        Pandas read_csv/read_excel keyword arguments to use as defaults for all
+        files. These are overridden by per-file keyword arguments specified in
+        *inindat. CSV-only sep and skipinitialspace defaults are not passed to
+        Excel. See pandas.read_csv and pandas.read_excel documentation.
 
     Returns
     -------
     df: DataFrame
         Returns a DataFrame.
+
+    Notes
+    -----
+    The following tables shows the various ways to specify the input data.
+
+    +------------------------+------------------------------+-------------------------------------------+
+    | CLI                    | API                          | Returned DataFrame                        |
+    +========================+==============================+===========================================+
+    | "-"                    | ["-"]                        | all columns from standard input           |
+    +------------------------+------------------------------+-------------------------------------------+
+    | "-,1,2,Value"          | ["-", 1, 2, "Value"]         | extract first and second data columns and |
+    |                        |                              | the column names "Value" from standard    |
+    |                        |                              | input                                     |
+    +------------------------+------------------------------+-------------------------------------------+
+    | "fn.csv,skiprows=4"    | ["fn.csv", {"skiprows":4}]   | all columns from "fn.csv" skipping the    |
+    |                        |                              | first 4 rows; dictionary can hold any     |
+    |                        |                              | keyword used by pandas read_csv           |
+    +------------------------+------------------------------+-------------------------------------------+
+    | "fn.csv,1,4,Val"       | ["fn.csv", 1, 4, "Val"]      | extract first and fourth data columns and |
+    |                        |                              | column named "Val" from fn.csv            |
+    +------------------------+------------------------------+-------------------------------------------+
+    | "fn.wdm,1002,20000"    | ["fn.wdm", 1002, 20000]      | WDM files MUST have at least one DSN.     |
+    |                        |                              | Extract each DSN time series from         |
+    |                        |                              | "fn.wdm"                                  |
+    +------------------------+------------------------------+-------------------------------------------+
+    | ("fn.csv,Val1,Q,4",    | [["fn.csv", "Val1", "Q", 4], | multiple sources: extract columns fn.csv  |
+    | "fn.wdm,101,201")      | ["fn.wdm", 101, 201]]        | from extract DSNs from fn.wdm             |
+    +------------------------+------------------------------+-------------------------------------------+
+    |                        | dataframe                    | dataframe                                 |
+    +------------------------+------------------------------+-------------------------------------------+
+    |                        | series                       | dataframe                                 |
+    +------------------------+------------------------------+-------------------------------------------+
+
+    File Type Support
+    ~~~~~~~~~~~~~~~~~
+    - **CSV/Text Files** (.csv, .txt): Standard comma or custom separator
+    - **Excel Files** (.xls, .xlsx, .xlsm, .xlsb, .odf, .ods, .odt):
+      Multiple sheets supported, converted to DataFrame
+    - **WDM Files** (.wdm): Requires DSN (data set number) specification,
+      multiple DSNs extracted into separate columns
+    - **HBN Files** (.hbn): Requires interval specification
+      (yearly, monthly, daily)
+    - **HDF5 Files** (.h5, .hdf5): Requires interval specification
+    - **PLOTGEN Files** (.plt): Direct conversion to DataFrame
+
+    Column Selection Idiom
+    ~~~~~~~~~~~~~~~~~~~~~~
+    - ``["filename.csv"]`` - All columns from single source
+    - ``["filename.csv", 1, 2, "ColName"]`` - Specific columns (1st, 2nd data
+      columns and column named "ColName") from single source
+    - ``[["file1.csv", 1], "file2.csv"]`` - Multi-source: columns 1 from
+      file1, all columns from file2
+    - Supports both list and tuple formats for all variations
+
     """
-    # inindat
-    #
-    # CLI                              API                             TRANSFORM
-    # ("-",)                           "-"                             [["-"]]
-    #                                                                  all columns from standard input
-    #
-    # ("1,2,Value",)                   [1, 2, "Value"]                 [["-", 1, 2, "Value"]]
-    #                                                                  extract columns from standard input
-    #
-    # ("fn.csv,skiprows=4",)           ["fn.csv", {"skiprow":4}]       [["fn.csv", "skiprows=4"]]
-    #                                                                  all columns from "fn.csv"
-    #                                                                  skipping the 5th row
-    #
-    # ("fn.csv,1,4,Val",)              ["fn.csv", 1, 4, "Val"]         [["fn.csv", 1, 4, "Val"]]
-    #                                                                  extract columns from fn.csv
-    #
-    # ("fn.wdm,1002,20000",)           ["fn.wdm", 1002, 20000]         [["fn.wdm", 1002, 20000]]
-    #                                                                  WDM files MUST have DSNs
-    #                                                                  extract DSNs from "fn.wdm"
-    #
-    # ("fn.csv,Val1,Q,4 fn.wdm,201",)  [["fn.csv", "Val1", "Q", 4], ["fn.wdm", 101, 201]]
-    #                                                                  extract columns from fn.csv
-    #                                                                  extract DSNs from fn.wdm
-    #
-    #                                  dataframe                       dataframe
-    #
-    #                                  series                          dataframe
-    clean = kwds.get("clean", False)
-    names = kwds.get("names")
+    clean = kwds.pop("clean", False)
 
     if not inindat:
         inindat = "-"
 
     # Would want this to be more generic...
     na_values = []
-    for spc in range(20)[1:]:
+    for spc in NA_VALUE_SPACES_RANGE:
         spcs = " " * spc
         na_values.extend([spcs, f"{spcs}nan"])
 
-    fstr = "{0}.{1}" if extended_columns else "{1}"
-    if names is not None:
-        header = 0
-        names = make_list(names)
+    defaultkwds = {
+        "header": 0,
+        "index_col": 0,
+        "parse_dates": index_type != "number",
+        "keep_default_na": True,
+        "na_values": na_values,
+    }
+    defaultkwds.update(kwds)
 
-    if index_type == "number":
-        parse_dates = False
+    fstr = "{0}.{1}" if extended_columns else "{1}"
 
     if (
         isinstance(inindat[0], (tuple, list, pd.DataFrame, pd.Series))
@@ -2303,16 +2797,12 @@ def read_iso_ts(
     # API convention for multiple sources:
     # ["file1.csv", "file2.csv"] -> all columns from both files
     # [["file1.csv", 4, 7], "file2.csv"] -> columns 4,7 from file1, all from file2
+    # Same works for tuples: ("file1.csv", "file2.csv"), etc.
     #
-    # If inindat is a list that starts with a list/tuple, it's already in the
+    # If inindat is a list/tuple that starts with a list/tuple, it's already in the
     # multi-source format. Otherwise, it's a single source that may need wrapping
     # only if it contains multiple filename strings (not mixed with column selectors).
-    if (
-        isinstance(inindat, list)
-        and inindat
-        and not isinstance(inindat[0], (tuple, list))
-        and not (len(inindat) > 1 and all(isinstance(x, str) for x in inindat))
-    ) and (len(inindat) != 1 or not isinstance(inindat[0], str)):
+    if _should_wrap_as_single_source(inindat):
         inindat = [inindat]
 
     sources = make_list(inindat, sep=" ", flat=False)
@@ -2322,10 +2812,13 @@ def read_iso_ts(
         res = pd.DataFrame()
         if isinstance(source, str):
             parameters = re.split(r",(?![^\[]*\])", source)
+        elif isinstance(source, (list, tuple)):
+            parameters = list(source)
         else:
             parameters = make_list(source)
 
-        if isinstance(parameters, list) and parameters:
+        if isinstance(parameters, (list, tuple)) and parameters:
+            parameters = list(parameters)  # Convert tuple to list if needed
             fname = parameters.pop(0)
         else:
             fname = parameters
@@ -2339,15 +2832,17 @@ def read_iso_ts(
         elif isinstance(fname, (tuple, list, float, int)):
             res = pd.DataFrame({f"values{source_index}": fname}, index=[0])
 
-        newkwds: dict[str, str | bool] = {}
+        per_file_kwds = {}
         if res.empty:
-            # Store keywords for each source.
-            parameters = [str(p) for p in parameters]
-
-            args = [i for i in parameters if "=" not in i]
-
-            newkwds = dict([i.split("=") for i in parameters if "=" in i])
-            newkwds = {k: literal_eval(v) for k, v in newkwds.items()}
+            args = []
+            for parameter in parameters:
+                if isinstance(parameter, dict):
+                    per_file_kwds.update(parameter)
+                elif isinstance(parameter, str) and "=" in parameter:
+                    key, value = parameter.split("=", 1)
+                    per_file_kwds[key] = literal_eval(value)
+                else:
+                    args.append(str(parameter))
 
             # Command line API
             # Uses hspf_reader or pd.read_* functions.
@@ -2357,100 +2852,27 @@ def read_iso_ts(
                 # if from stdin format must be the toolbox_utils standard
                 # pandas read_csv supports file like objects
 
-                if "header" not in kwds:
-                    kwds["header"] = 0
-                header = 0
                 fpi = sys.stdin
             elif isinstance(fname, (StringIO, BytesIO)):
                 fpi = fname
-                header = 0
             elif os.path.exists(str(fname)):
                 # a local file
                 # Read all wdm, hdf5, and, xls* files here
-                sep = ","
-                index_col = 0
-                usecols = None
                 fpi = fname
                 _, ext = os.path.splitext(fname)
 
-                if ext.lower() == ".wdm":
-                    nres = []
-
-                    for par in args:
-                        nres.extend(
-                            wdm(fname, npar) for npar in range_to_numlist(str(par))
-                        )
-                    res = pd.concat(nres, axis="columns", sort=False)
-                elif ext.lower() == ".hbn":
-                    res = pd.DataFrame()
-                    # fname: str,
-                    # interval: Literal["yearly", "monthly", "daily", "bivl"],
-                    # *labels,
-                    interval, *labels = args
-                    res = res.join(hbn(fname, interval, labels), how="outer")
-                elif ext.lower() in (".h5", ".hdf5"):
-                    res = pd.DataFrame()
-                    # fname: str,
-                    # interval: Literal["yearly", "monthly", "daily", "bivl"],
-                    # *labels,
-                    interval, *labels = args
-                    res = res.join(hdf5(fname, interval, labels), how="outer")
-                elif ext.lower() == ".plt":
-                    res = plotgen(fname)
-                elif ext.lower() in (
-                    ".xls",
-                    ".xlsx",
-                    ".xlsm",
-                    ".xlsb",
-                    ".odf",
-                    ".ods",
-                    ".odt",
-                ):
-                    # Sometime in the future, we may want to be able to
-                    # create a multi-index, but for now, we'll just
-                    # use the first row as the header.
-                    header = 0
-
-                    sheet = make_list(args) if args else 0
-                    try:
-                        res = pd.read_excel(
-                            fname,
-                            sheet_name=sheet,
-                            keep_default_na=True,
-                            header=header,
-                            na_values=na_values,
-                            index_col=index_col,
-                            usecols=usecols,
-                            parse_dates=parse_dates,
-                            skiprows=skiprows,
-                            **newkwds,
-                        )
-                    except ValueError:
-                        res = pd.read_excel(
-                            fname,
-                            sheet_name=sheet,
-                            keep_default_na=True,
-                            header=header,
-                            na_values=na_values,
-                            index_col=index_col,
-                            usecols=usecols,
-                            parse_dates=parse_dates,
-                            skiprows=skiprows,
-                            **newkwds,
-                        )
-
-                    if isinstance(res, dict):
-                        res = pd.concat(res, axis="columns", sort=False)
-                        # Collapse columns MultiIndex
-                        flat_index = res.columns.to_flat_index()
-                        flat_index = [
-                            "_".join((str(i[0]), str(i[1]))) for i in flat_index
-                        ]
-                        res.columns = flat_index
+                # Try to use a file type handler
+                handler = _get_file_handler(ext)
+                if handler:
+                    res = handler(
+                        fname,
+                        args=args,
+                        defaultkwds=defaultkwds,
+                        per_file_dict=per_file_kwds,
+                    )
 
             elif is_valid_url(str(fname)):
                 # a url?
-                header = "infer"
                 fpi = fname
             elif isinstance(fname, bytes):
                 # Python API
@@ -2461,8 +2883,6 @@ def read_iso_ts(
                     args.insert(0, fname)
                     fname = "-"
                     fpi = sys.stdin
-                # a string?
-                header = 0
             elif isinstance(fname, str):
                 # Python API
 
@@ -2472,32 +2892,21 @@ def read_iso_ts(
                     args.insert(0, fname)
                     fpi = sys.stdin
                     fname = "-"
-                # a string?
-                header = 0
             else:
                 # Maybe fname and args are actual column names of standard
                 # input.
                 args.insert(0, fname)
                 fname = "-"
-                header = 0
                 fpi = sys.stdin
 
         if res.empty:
             if fname == "-" and not stdin_df.empty:
                 res = stdin_df
             else:
-                res = pd.read_csv(
-                    fpi,
-                    engine="python",
-                    keep_default_na=True,
-                    skipinitialspace=True,
-                    header=header,
-                    sep=sep,
-                    na_values=na_values,
-                    index_col=index_col,
-                    parse_dates=parse_dates,
-                    **newkwds,
-                )
+                newkwds = {"engine": "python", "skipinitialspace": True}
+                newkwds.update(defaultkwds)
+                newkwds.update(per_file_kwds)
+                res = pd.read_csv(fpi, **newkwds)
 
             if fname == "-" and stdin_df.empty:
                 stdin_df = res
@@ -2588,13 +2997,6 @@ def read_iso_ts(
                 )
     else:
         result = lresult_list[0]
-
-    # Assign names to the index and columns.
-    if names is not None:
-        possible_index_name = names.pop(0)
-        if not result.index.name:
-            result.index.name = possible_index_name
-        result.columns = names
 
     result.sort_index(inplace=True)
     result = result.convert_dtypes()
