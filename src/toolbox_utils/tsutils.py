@@ -573,19 +573,6 @@ docstrings = {
 
         The 'clean' command will repair a input index, removing duplicate
         index values and sorting.""",
-    "skiprows": """skiprows: list-like or integer or callable
-        [optional, default is None which will infer header from first line,
-        input filter]
-
-        Line numbers to skip (0-indexed) if a list or number of lines to
-        skip at the start of the file if an integer.
-
-        If used in Python can be a callable, the callable function will be
-        evaluated against the row indices, returning True if the row should
-        be skipped and False otherwise.  An example of a valid callable
-        argument would be
-
-        ``lambda x: x in [0, 2]``.""",
     "groupby": """groupby: str
         [optional, default is None, transformation]
 
@@ -1551,7 +1538,9 @@ class DataFramePipeline:
         self
             Returns self to enable method chaining.
         """
-        if self.config["bestfreq"]:
+        if self.config["bestfreq"] and (
+            self.data.index.is_unique or self.config["force_freq"]
+        ):
             self.data = asbestfreq(self.data, force_freq=self.config["force_freq"])
         return self
 
@@ -1597,7 +1586,9 @@ class DataFramePipeline:
             self.data = self.data.dropna(axis="index", how=self.config["dropna"])
         else:
             with suppress(ValueError):
-                if self.config["bestfreq"]:
+                if self.config["bestfreq"] and (
+                    self.data.index.is_unique or self.config["force_freq"]
+                ):
                     self.data = asbestfreq(
                         self.data, force_freq=self.config["force_freq"]
                     )
@@ -1713,6 +1704,7 @@ def common_kwds(
         name or the source_units keyword.
     bestfreq : bool
         Analyze the frequency of the data and return the best frequency.
+        Automatic frequency detection is skipped for duplicate index values.
         Called twice in some paths (before and after date slicing) to analyze
         frequency at different stages
     extended_columns : bool
@@ -1949,6 +1941,9 @@ def _date_slice(
     _date_slice
         Sliced DataFrame.
     """
+    if start_date is None and end_date is None and not input_tsd.index.is_unique:
+        return input_tsd
+
     if input_tsd.index.inferred_type == "datetime64":
         start_date = pd.Timestamp(start_date or input_tsd.index[0])
         end_date = pd.Timestamp(end_date or input_tsd.index[-1])
@@ -1969,13 +1964,17 @@ def _date_slice(
 
         input_tsd = input_tsd.loc[start_date:end_date]
 
+        if len(input_tsd.index) == 0:
+            return input_tsd
+
         if por is True:
             if start_date < input_tsd.index[0]:
-                input_tsd = pd.DataFrame(index=[start_date]).append(input_tsd)
+                input_tsd = pd.concat([pd.DataFrame(index=[start_date]), input_tsd])
 
             if end_date > input_tsd.index[-1]:
-                input_tsd = input_tsd.append(pd.DataFrame(index=[end_date]))
-            input_tsd = asbestfreq(input_tsd)
+                input_tsd = pd.concat([input_tsd, pd.DataFrame(index=[end_date])])
+            if input_tsd.index.is_unique:
+                input_tsd = asbestfreq(input_tsd)
 
     return input_tsd
 

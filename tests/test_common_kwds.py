@@ -44,6 +44,36 @@ def test_input_tsd_api():
     pd.testing.assert_frame_equal(a, ref, check_freq=False, check_dtype=False)
 
 
+def test_stacked():
+    a = tsutils.common_kwds(input_tsd="tests/data_stacked.csv")
+    ref = pd.read_csv("tests/data_stacked.csv", index_col=0, parse_dates=True)
+    ref = ref.sort_index()
+    ref.index.name = "Datetime"
+    pd.testing.assert_frame_equal(a, ref, check_dtype=False, check_freq=False)
+
+
+@pytest.mark.parametrize(
+    "dates",
+    [
+        {"start_date": "2000-01-02"},
+        {"end_date": "2000-01-02"},
+        {"start_date": "2000-01-02", "end_date": "2000-01-02"},
+        {"start_date": "2000-02-01"},
+    ],
+)
+def test_stacked_date_filter(dates):
+    a = tsutils.common_kwds(input_tsd="tests/data_stacked.csv", **dates)
+    ref = pd.read_csv("tests/data_stacked.csv", index_col=0, parse_dates=True)
+    ref = ref.sort_index().loc[dates.get("start_date") : dates.get("end_date")]
+    ref.index.name = "Datetime"
+    pd.testing.assert_frame_equal(a, ref, check_dtype=False, check_freq=False)
+
+
+def test_stacked_explicit_frequency_fails():
+    with pytest.raises(ValueError, match="duplicate"):
+        tsutils.common_kwds(input_tsd="tests/data_stacked.csv", force_freq="D")
+
+
 def test_input_tsd_multiple_dataframes_api():
     a = tsutils.common_kwds(
         input_tsd=[
