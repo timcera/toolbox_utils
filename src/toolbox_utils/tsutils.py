@@ -1745,7 +1745,7 @@ def common_kwds(
     # Final cleanup
     if isinstance(result, pd.DataFrame):
         result[result.isna()] = np.nan
-        result.columns = [i.strip() for i in result.columns]
+        result.columns = [i.strip() if isinstance(i, str) else i for i in result.columns]
         result.index.name = result.index.name.strip()
 
     return result
@@ -1941,7 +1941,9 @@ def _date_slice(
     _date_slice
         Sliced DataFrame.
     """
-    if start_date is None and end_date is None and not input_tsd.index.is_unique:
+    if start_date is None and end_date is None and (
+        input_tsd.index.empty or not input_tsd.index.is_unique
+    ):
         return input_tsd
 
     if input_tsd.index.inferred_type == "datetime64":
@@ -2758,6 +2760,8 @@ def read_iso_ts(
       columns and column named "ColName") from single source
     - ``[["file1.csv", 1], "file2.csv"]`` - Multi-source: columns 1 from
       file1, all columns from file2
+    - ``[[series1], [series2]]`` - Combine Series by their index; duplicate
+      column names receive a suffix.
     - Supports both list and tuple formats for all variations
 
     """
@@ -2826,13 +2830,19 @@ def read_iso_ts(
         # Python API
         if isinstance(fname, pd.DataFrame):
             res = fname[parameters] if parameters else fname
-        elif isinstance(fname, (pd.Series, dict)):
+        elif isinstance(fname, pd.Series):
+            res = fname.to_frame()
+            if parameters:
+                res = res[parameters]
+            if fname.name is None:
+                res.columns = ["0"]
+        elif isinstance(fname, dict):
             res = pd.DataFrame(inindat)
         elif isinstance(fname, (tuple, list, float, int)):
             res = pd.DataFrame({f"values{source_index}": fname}, index=[0])
 
         per_file_kwds = {}
-        if res.empty:
+        if res.empty and not isinstance(fname, (pd.DataFrame, pd.Series)):
             args = []
             for parameter in parameters:
                 if isinstance(parameter, dict):
@@ -2898,7 +2908,7 @@ def read_iso_ts(
                 fname = "-"
                 fpi = sys.stdin
 
-        if res.empty:
+        if res.empty and not isinstance(fname, (pd.DataFrame, pd.Series)):
             if fname == "-" and not stdin_df.empty:
                 res = stdin_df
             else:

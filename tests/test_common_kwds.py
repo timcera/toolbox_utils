@@ -88,6 +88,63 @@ def test_input_tsd_multiple_dataframes_api():
     pd.testing.assert_frame_equal(a, ref, check_freq=False, check_dtype=False)
 
 
+def test_input_tsd_multiple_series_api():
+    a = tsutils.common_kwds(
+        input_tsd=[
+            [pd.Series([1, 2, 3])],
+            [pd.Series([10, 11, 12])],
+        ]
+    )
+    a.columns = ["A", "B"]
+    ref = pd.DataFrame(
+        {"A": [1, 2, 3], "B": [10, 11, 12]}
+    )
+    ref.index.name = "UniqueID"
+    print(a)
+    print(ref)
+    pd.testing.assert_frame_equal(a, ref, check_freq=False, check_dtype=False)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_input_tsd_single_series_api(nested):
+    series = pd.Series([1, 2, 3], index=[2, 3, 4], name="flow")
+    result = tsutils.common_kwds(input_tsd=[[series]] if nested else series)
+    expected = series.to_frame()
+    expected.index.name = "UniqueID"
+    pd.testing.assert_frame_equal(result, expected, check_dtype=False)
+
+
+def test_input_tsd_named_series_alignment():
+    first = pd.Series([1, 2], index=[0, 1], name="flow")
+    second = pd.Series([3, 4], index=[1, 2], name="flow")
+    result = tsutils.common_kwds(input_tsd=[[first], [second]])
+    expected = pd.DataFrame(
+        {"flow": [1, 2, None], "flow_r": [None, 3, 4]},
+        index=pd.Index([0, 1, 2], name="UniqueID"),
+    )
+    pd.testing.assert_frame_equal(result, expected, check_dtype=False)
+
+
+def test_input_tsd_unnamed_series_columns():
+    result = tsutils.common_kwds(
+        input_tsd=[[pd.Series([1, 2])], [pd.Series([3, 4])]]
+    )
+    expected = pd.DataFrame({"0": [1, 2], "0_r": [3, 4]})
+    expected.index.name = "UniqueID"
+    pd.testing.assert_frame_equal(result, expected, check_dtype=False)
+
+
+@pytest.mark.parametrize("index", [pd.Index([]), pd.DatetimeIndex([])])
+def test_input_tsd_empty_series(index):
+    series = pd.Series([], index=index, dtype="float64", name="flow")
+    result = tsutils.common_kwds(input_tsd=series)
+    expected = series.to_frame()
+    expected.index.name = (
+        "Datetime" if isinstance(index, pd.DatetimeIndex) else "UniqueID"
+    )
+    pd.testing.assert_frame_equal(result, expected, check_dtype=False)
+
+
 def test_input_tsd_multiple_sources_api():
     a = tsutils.common_kwds(
         input_tsd=[
