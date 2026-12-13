@@ -100,8 +100,6 @@ def test_input_tsd_multiple_series_api():
         {"A": [1, 2, 3], "B": [10, 11, 12]}
     )
     ref.index.name = "UniqueID"
-    print(a)
-    print(ref)
     pd.testing.assert_frame_equal(a, ref, check_freq=False, check_dtype=False)
 
 
@@ -289,12 +287,19 @@ def test_per_source_csv_options(tmp_path):
         ],
         sep="|",
     )
-    expected = pd.DataFrame(
-        {"A": [1, 2], "A_r": [3, 4]},
-        index=pd.DatetimeIndex(["2000-01-01", "2000-01-02"], name="Datetime").as_unit(
-            "ns"
-        ),
-    )
+    try:
+        expected = pd.DataFrame(
+            {"A": [1, 2], "A_r": [3, 4]},
+            index=pd.DatetimeIndex(["2000-01-01", "2000-01-02"], name="Datetime").as_unit(
+                "ns"
+            ),
+        )
+    except AttributeError:
+        # For pandas < 2.0, as_unit is not available
+        expected = pd.DataFrame(
+            {"A": [1, 2], "A_r": [3, 4]},
+            index=pd.DatetimeIndex(["2000-01-01", "2000-01-02"], name="Datetime"),
+        )
     pd.testing.assert_frame_equal(result, expected, check_dtype=False, check_freq=False)
 
 
@@ -320,12 +325,19 @@ def test_excel_source_options(tmp_path):
         ],
         bestfreq=False,
     )
-    expected = pd.DataFrame(
-        {"B": [3, 4]},
-        index=pd.DatetimeIndex(["2000-01-01", "2000-01-02"], name="Datetime").as_unit(
-            "ns"
-        ),
-    )
+    try:
+        expected = pd.DataFrame(
+            {"B": [3, 4]},
+            index=pd.DatetimeIndex(["2000-01-01", "2000-01-02"], name="Datetime").as_unit(
+                "ns"
+            ),
+        )
+    except AttributeError:
+        # For pandas < 2.0, as_unit is not available
+        expected = pd.DataFrame(
+            {"B": [3, 4]},
+            index=pd.DatetimeIndex(["2000-01-01", "2000-01-02"], name="Datetime"),
+        )
     pd.testing.assert_frame_equal(result, expected, check_dtype=False, check_freq=False)
 
 
