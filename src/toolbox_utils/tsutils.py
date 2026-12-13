@@ -2832,8 +2832,6 @@ def read_iso_ts(
             res = fname[parameters] if parameters else fname
         elif isinstance(fname, pd.Series):
             res = fname.to_frame()
-            if parameters:
-                res = res[parameters]
             if fname.name is None:
                 res.columns = ["0"]
         elif isinstance(fname, dict):
