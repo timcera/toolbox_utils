@@ -1,3 +1,20 @@
+## v5.8.0 (2026-12-13)
+
+### Feat
+
+- common_kwds now accepts pandas Series
+
+### Fix
+
+- no parameters are available for Dataframes and Series
+- fixed the ability to read in a stacked csv file
+- fix to make sure multiple sources work correctly and refactor of common_kwds and read_iso_ts
+- correctly process column selection of source files when using the Python API
+
+### Refactor
+
+- join if statements
+
 ## v5.7.4 (2026-11-15)
 
 ### Fix
